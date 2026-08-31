@@ -1,10 +1,16 @@
 from __future__ import absolute_import, print_function, unicode_literals
 
 import logging
+import math
 import Live
 from ableton.v2.control_surface import Component
 
 logger = logging.getLogger(__name__)
+
+# Ableton Live track.monitoring_state values: 0=IN, 1=AUTO, 2=OFF
+MONITORING_IN = 0
+MONITORING_AUTO = 1
+MONITORING_OFF = 2
 
 class KeychronControlComponent(Component):
     """
@@ -13,20 +19,30 @@ class KeychronControlComponent(Component):
     - CTRL + Knob: Device / Plugin Navigation (Selects & highlights devices via CC 88)
     - CMD + Knob: Selected Track Volume (~0.5 dB steps)
     - CMD + Shift + Knob: Selected Track Pan (5 points steps)
+    - Option + Knob: Clip Gain (CC 90)
+    - Ctrl + Shift + Knob: Cue Volume (CC 104)
     - Click: Direct Native Toggle Plugin Window (is_editor_open via CC 81)
     - Shift + Click: Direct Native Device On/Off / Bypass A-B (is_active via CC 87)
+    - Ctrl + Cmd + Click (CC 103): Cycle Track Monitoring Mode (IN -> AUTO -> OFF)
     - NumPad 1-9: Cubase-style Cue Point / Marker Jump (CC 91-99)
+    - F14 Button (CC 101): Toggle Metronome
+    - F15 Button (CC 102): Toggle Master Mono (Utility device on Master track)
     """
 
     def __init__(self, *a, **k):
         super(KeychronControlComponent, self).__init__(*a, **k)
         self._volume_encoder = None
         self._pan_encoder = None
+        self._cue_volume_encoder = None
+        self._clip_gain_encoder = None
         self._track_nav_encoder = None
         self._device_nav_encoder = None
         self._timeline_scrub_encoder = None
         self._plugin_toggle_button = None
         self._device_on_off_button = None
+        self._metronome_button = None
+        self._master_mono_button = None
+        self._monitoring_mode_button = None
         self._locator_buttons = []
 
     def set_volume_encoder(self, encoder):
@@ -42,6 +58,20 @@ class KeychronControlComponent(Component):
         self._pan_encoder = encoder
         if self._pan_encoder:
             self._pan_encoder.add_value_listener(self._on_pan_value)
+
+    def set_cue_volume_encoder(self, encoder):
+        if self._cue_volume_encoder:
+            self._cue_volume_encoder.remove_value_listener(self._on_cue_volume_value)
+        self._cue_volume_encoder = encoder
+        if self._cue_volume_encoder:
+            self._cue_volume_encoder.add_value_listener(self._on_cue_volume_value)
+
+    def set_clip_gain_encoder(self, encoder):
+        if self._clip_gain_encoder:
+            self._clip_gain_encoder.remove_value_listener(self._on_clip_gain_value)
+        self._clip_gain_encoder = encoder
+        if self._clip_gain_encoder:
+            self._clip_gain_encoder.add_value_listener(self._on_clip_gain_value)
 
     def set_track_nav_encoder(self, encoder):
         if self._track_nav_encoder:
@@ -77,6 +107,27 @@ class KeychronControlComponent(Component):
         self._device_on_off_button = button
         if self._device_on_off_button:
             self._device_on_off_button.add_value_listener(self._on_device_on_off_value)
+
+    def set_metronome_button(self, button):
+        if self._metronome_button:
+            self._metronome_button.remove_value_listener(self._on_metronome_value)
+        self._metronome_button = button
+        if self._metronome_button:
+            self._metronome_button.add_value_listener(self._on_metronome_value)
+
+    def set_master_mono_button(self, button):
+        if self._master_mono_button:
+            self._master_mono_button.remove_value_listener(self._on_master_mono_value)
+        self._master_mono_button = button
+        if self._master_mono_button:
+            self._master_mono_button.add_value_listener(self._on_master_mono_value)
+
+    def set_monitoring_mode_button(self, button):
+        if self._monitoring_mode_button:
+            self._monitoring_mode_button.remove_value_listener(self._on_monitoring_mode_value)
+        self._monitoring_mode_button = button
+        if self._monitoring_mode_button:
+            self._monitoring_mode_button.add_value_listener(self._on_monitoring_mode_value)
 
     def set_locator_buttons(self, buttons):
         for idx, btn in enumerate(self._locator_buttons):
@@ -149,6 +200,47 @@ class KeychronControlComponent(Component):
         except Exception:
             pass
 
+    def _on_cue_volume_value(self, value):
+        try:
+            master_track = getattr(self.song, 'master_track', None)
+            if not master_track or not hasattr(master_track, 'mixer_device') or not master_track.mixer_device:
+                return
+
+            cue_param = getattr(master_track.mixer_device, 'cue_volume', None)
+            if not cue_param:
+                return
+
+            delta_val = value - 64
+            delta = delta_val * 0.01
+            new_val = max(0.0, min(1.0, cue_param.value + delta))
+            cue_param.value = new_val
+        except Exception as e:
+            logger.error("Error setting cue volume: %s", e)
+
+    def _on_clip_gain_value(self, value):
+        try:
+            clip = self.song.view.detail_clip
+            if not clip:
+                logger.info("No detail clip selected for clip gain")
+                return
+
+            if not getattr(clip, 'is_audio_clip', False):
+                return
+
+            delta_val = value - 64
+            if delta_val == 0:
+                return
+
+            multiplier = 0.0125
+            delta = delta_val * multiplier
+            curr_gain = getattr(clip, 'gain', 1.0)
+            new_gain = max(0.0, curr_gain + delta)
+            clip.gain = new_gain
+
+            logger.info("Clip gain set to %.4f", clip.gain)
+        except Exception as e:
+            logger.error("Error setting clip gain: %s", e)
+
     def _on_track_nav_value(self, value):
         step = 1 if value > 64 else -1
         try:
@@ -199,12 +291,26 @@ class KeychronControlComponent(Component):
             logger.error("Device nav error: %s", e)
 
     def _on_timeline_scrub_value(self, value):
+        """
+        Scrub timeline by bar increments.
+        Forward (value > 64) jumps to the start of the next bar.
+        Backward (value <= 64) jumps strictly to the start of the previous bar.
+        Sets both current_song_time (active playhead position) and start_time (start marker)
+        so that stopping and starting playback resumes from the selected point.
+        """
         try:
             bar_length = float(self.song.signature_numerator)
-            delta = bar_length if value > 64 else -bar_length
-            
-            new_time = max(0.0, self.song.current_song_time + delta)
+            current_time = float(self.song.current_song_time)
+            eps = 1e-4
+
+            if value > 64:
+                target_bar = math.floor(current_time / bar_length + eps) + 1.0
+            else:
+                target_bar = math.floor(current_time / bar_length + eps) - 1.0
+
+            new_time = max(0.0, target_bar * bar_length)
             self.song.current_song_time = new_time
+            self.song.start_time = new_time
             logger.info("Scrubbed to: %s", new_time)
         except Exception as e:
             logger.error("Scrub error: %s", e)
@@ -254,3 +360,94 @@ class KeychronControlComponent(Component):
                 logger.info("Toggled Device On/Off for '%s' to %s", getattr(device, 'name', 'Device'), new_val > 0.0)
             except Exception as e:
                 logger.error("Error setting Device On parameter: %s", e)
+
+    def _on_metronome_value(self, value):
+        if value == 0:
+            return
+        try:
+            curr_val = self.song.metronome
+            self.song.metronome = not curr_val
+            logger.info("Toggled metronome to: %s", not curr_val)
+        except Exception as e:
+            logger.error("Error toggling metronome: %s", e)
+
+    def _get_master_mono_parameter(self):
+        try:
+            master = self.song.master_track
+            devices = list(getattr(master, 'devices', []))
+            if not devices:
+                logger.warning("No devices found on Master track")
+                return None
+
+            utility_devices = []
+            for dev in devices:
+                c_name = getattr(dev, 'class_name', '')
+                d_name = getattr(dev, 'name', '')
+                if c_name.lower() == 'utility' or 'utility' in d_name.lower() or d_name.lower() in ['master mono', 'master_mono']:
+                    utility_devices.append(dev)
+
+            target_device = None
+            if utility_devices:
+                for dev in utility_devices:
+                    if getattr(dev, 'name', '').strip().lower() in ['master mono', 'master_mono']:
+                        target_device = dev
+                        break
+                if not target_device:
+                    target_device = utility_devices[0]
+            else:
+                logger.warning("No Utility device found on Master track")
+                return None
+
+            parameters = list(getattr(target_device, 'parameters', []))
+            for param in parameters:
+                p_name = getattr(param, 'name', '')
+                p_orig = getattr(param, 'original_name', '')
+                if p_name.lower() == 'mono' or p_orig.lower() == 'mono':
+                    return param
+
+            logger.warning("Utility device found on Master track ('%s'), but no 'Mono' parameter was found", getattr(target_device, 'name', 'Utility'))
+            return None
+        except Exception as e:
+            logger.error("Error finding Master Mono parameter: %s", e)
+            return None
+
+    def _on_master_mono_value(self, value):
+        if value == 0:
+            return
+        try:
+            mono_param = self._get_master_mono_parameter()
+            if not mono_param:
+                return
+
+            curr_val = mono_param.value
+            new_val = 0.0 if curr_val > 0.0 else 1.0
+            mono_param.value = new_val
+            logger.info("Toggled Master Mono to %s (CC 102 value: %d)", "ON" if new_val > 0.0 else "OFF", value)
+        except Exception as e:
+            logger.error("Error toggling Master Mono: %s", e)
+
+    def _on_monitoring_mode_value(self, value):
+        if value == 0:
+            return
+        try:
+            track = self._get_selected_track()
+            if not track or not hasattr(track, 'monitoring_state'):
+                return
+
+            curr_state = track.monitoring_state
+            if curr_state == MONITORING_IN:
+                next_state = MONITORING_AUTO
+            elif curr_state == MONITORING_AUTO:
+                next_state = MONITORING_OFF
+            else:
+                next_state = MONITORING_IN
+
+            track.monitoring_state = next_state
+
+            state_names = {MONITORING_IN: 'IN', MONITORING_AUTO: 'AUTO', MONITORING_OFF: 'OFF'}
+            logger.info("Cycled track '%s' monitoring_state from %s (%s) to %s (%s)",
+                        getattr(track, 'name', 'Track'),
+                        state_names.get(curr_state, str(curr_state)), curr_state,
+                        state_names.get(next_state, str(next_state)), next_state)
+        except Exception as e:
+            logger.error("Error cycling track monitoring mode: %s", e)
