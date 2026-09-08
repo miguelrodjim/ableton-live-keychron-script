@@ -22,7 +22,7 @@ class KeychronControlComponent(Component):
     - Option + Knob: Clip Gain (CC 90)
     - Ctrl + Shift + Knob: Cue Volume (CC 104)
     - Click: Direct Native Toggle Plugin Window (is_editor_open via CC 81)
-    - Shift + Click: Direct Native Device On/Off / Bypass A-B (is_active via CC 87)
+    - Shift + Click: Direct Native Device On/Off / Bypass A-B (Device On via CC 87)
     - Ctrl + Cmd + Click (CC 103): Cycle Track Monitoring Mode (IN -> AUTO -> OFF)
     - NumPad 1-9: Cubase-style Cue Point / Marker Jump (CC 91-99)
     - F14 Button (CC 101): Toggle Metronome
@@ -44,6 +44,7 @@ class KeychronControlComponent(Component):
         self._master_mono_button = None
         self._monitoring_mode_button = None
         self._locator_buttons = []
+        self._locator_listeners = []
 
     def set_volume_encoder(self, encoder):
         if self._volume_encoder:
@@ -130,13 +131,18 @@ class KeychronControlComponent(Component):
             self._monitoring_mode_button.add_value_listener(self._on_monitoring_mode_value)
 
     def set_locator_buttons(self, buttons):
-        for idx, btn in enumerate(self._locator_buttons):
-            if btn:
-                btn.remove_value_listener(self._make_locator_listener(idx))
+        for btn, listener in zip(self._locator_buttons, self._locator_listeners):
+            if btn and listener:
+                btn.remove_value_listener(listener)
         self._locator_buttons = buttons or []
+        self._locator_listeners = []
         for idx, btn in enumerate(self._locator_buttons):
             if btn:
-                btn.add_value_listener(self._make_locator_listener(idx))
+                listener = self._make_locator_listener(idx)
+                btn.add_value_listener(listener)
+                self._locator_listeners.append(listener)
+            else:
+                self._locator_listeners.append(None)
 
     def _make_locator_listener(self, index):
         def listener(value):
@@ -166,15 +172,15 @@ class KeychronControlComponent(Component):
         track = self._get_selected_track()
         if not track or not hasattr(track, 'mixer_device') or not track.mixer_device:
             return
-            
+
         vol_param = track.mixer_device.volume
         if not vol_param:
             return
-            
+
         delta_val = value - 64
         # 0.0125 gives ~0.5 dB increments
         delta = delta_val * 0.0125
-        
+
         try:
             new_val = max(0.0, min(1.0, vol_param.value + delta))
             vol_param.value = new_val
@@ -185,15 +191,15 @@ class KeychronControlComponent(Component):
         track = self._get_selected_track()
         if not track or not hasattr(track, 'mixer_device') or not track.mixer_device:
             return
-            
+
         pan_param = track.mixer_device.panning
         if not pan_param:
             return
-            
+
         delta_val = value - 64
         # 0.10 gives exact 5 points increments (-50 to +50)
         delta = delta_val * 0.10
-        
+
         try:
             new_val = max(-1.0, min(1.0, pan_param.value + delta))
             pan_param.value = new_val
@@ -234,7 +240,7 @@ class KeychronControlComponent(Component):
             multiplier = 0.0125
             delta = delta_val * multiplier
             curr_gain = getattr(clip, 'gain', 1.0)
-            new_gain = max(0.0, curr_gain + delta)
+            new_gain = max(0.0, min(1.0, curr_gain + delta))
             clip.gain = new_gain
 
             logger.info("Clip gain set to %.4f", clip.gain)
@@ -246,7 +252,7 @@ class KeychronControlComponent(Component):
         try:
             all_tracks = list(self.song.tracks) + list(self.song.return_tracks) + [self.song.master_track]
             current_track = self.song.view.selected_track
-            
+
             if current_track in all_tracks:
                 current_index = all_tracks.index(current_track)
                 new_index = max(0, min(len(all_tracks) - 1, current_index + step))
@@ -269,7 +275,7 @@ class KeychronControlComponent(Component):
         try:
             # 1. Open Device View in Ableton
             self.application.view.show_view('Detail/DeviceChain')
-            
+
             # 2. Get currently selected device
             selected_device = getattr(track.view, 'selected_device', None)
             if selected_device in devices:
@@ -280,7 +286,7 @@ class KeychronControlComponent(Component):
             step = 1 if value > 64 else -1
             new_idx = max(0, min(len(devices) - 1, current_idx + step))
             target_device = devices[new_idx]
-            
+
             # 3. Select device cleanly
             try:
                 self.song.view.select_device(target_device)
@@ -324,7 +330,7 @@ class KeychronControlComponent(Component):
         device = getattr(track.view, 'selected_device', None)
         if not device and getattr(track, 'devices', []):
             device = track.devices[0]
-            
+
         if device and hasattr(device, 'is_editor_open'):
             try:
                 curr_open = device.is_editor_open
@@ -332,6 +338,17 @@ class KeychronControlComponent(Component):
                 logger.info("Toggled device.is_editor_open to: %s for %s", not curr_open, getattr(device, 'name', 'Device'))
             except Exception as e:
                 logger.error("Error setting is_editor_open: %s", e)
+
+    def _get_device_on_parameter(self, device):
+        if not device:
+            return None
+        parameters = list(getattr(device, 'parameters', []))
+        for param in parameters:
+            p_name = getattr(param, 'name', '') or ''
+            p_orig = getattr(param, 'original_name', '') or ''
+            if p_name.strip().lower() == 'device on' or p_orig.strip().lower() == 'device on':
+                return param
+        return None
 
     def _on_device_on_off_value(self, value):
         if value == 0:
@@ -342,24 +359,23 @@ class KeychronControlComponent(Component):
         device = getattr(track.view, 'selected_device', None)
         if not device and getattr(track, 'devices', []):
             device = track.devices[0]
-            
-        if device and getattr(device, 'parameters', []):
-            try:
-                # Parameter 0 is always 'Device On' across all Ableton and VST devices
-                on_param = None
-                for p in device.parameters:
-                    if getattr(p, 'original_name', '') == 'Device On' or getattr(p, 'name', '') == 'Device On':
-                        on_param = p
-                        break
-                if not on_param:
-                    on_param = device.parameters[0]
-                
-                curr_val = on_param.value
-                new_val = 0.0 if curr_val > 0.0 else 1.0
-                on_param.value = new_val
-                logger.info("Toggled Device On/Off for '%s' to %s", getattr(device, 'name', 'Device'), new_val > 0.0)
-            except Exception as e:
-                logger.error("Error setting Device On parameter: %s", e)
+
+        if not device:
+            logger.warning("No device available on selected track to toggle Device On")
+            return
+
+        on_param = self._get_device_on_parameter(device)
+        if not on_param:
+            logger.warning("Device '%s' has no exposed 'Device On' parameter", getattr(device, 'name', 'Device'))
+            return
+
+        try:
+            curr_val = on_param.value
+            new_val = 0.0 if curr_val > 0.0 else 1.0
+            on_param.value = new_val
+            logger.info("Toggled Device On/Off for '%s' to %s", getattr(device, 'name', 'Device'), new_val > 0.0)
+        except Exception as e:
+            logger.error("Error setting Device On parameter: %s", e)
 
     def _on_metronome_value(self, value):
         if value == 0:
