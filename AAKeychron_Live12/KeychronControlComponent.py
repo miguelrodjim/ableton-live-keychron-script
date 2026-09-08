@@ -130,19 +130,24 @@ class KeychronControlComponent(Component):
         if self._monitoring_mode_button:
             self._monitoring_mode_button.add_value_listener(self._on_monitoring_mode_value)
 
+    def disconnect(self):
+        self.set_locator_buttons([])
+        super(KeychronControlComponent, self).disconnect()
+
     def set_locator_buttons(self, buttons):
-        for btn, listener in zip(self._locator_buttons, self._locator_listeners):
+        for btn, listener in self._locator_listeners:
             if btn and listener:
-                btn.remove_value_listener(listener)
+                try:
+                    btn.remove_value_listener(listener)
+                except Exception:
+                    pass
         self._locator_buttons = buttons or []
         self._locator_listeners = []
         for idx, btn in enumerate(self._locator_buttons):
             if btn:
                 listener = self._make_locator_listener(idx)
                 btn.add_value_listener(listener)
-                self._locator_listeners.append(listener)
-            else:
-                self._locator_listeners.append(None)
+                self._locator_listeners.append((btn, listener))
 
     def _make_locator_listener(self, index):
         def listener(value):
