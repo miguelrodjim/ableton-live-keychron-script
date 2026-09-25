@@ -17,6 +17,7 @@ This script acts as a "Control Surface" inside Ableton Live, listening to virtua
 - Cubase-style marker/locator jump (9 cues)
 - Timeline scrubbing (jumps by full bars)
 - Free CC 82, 83, 84 for custom mapping
+- Native Clip View Gain experiment: CC 90 is intentionally left available for Ableton's native MIDI mapping to Clip View > Gain (multi-clip behavior must be verified in Live)
 
 ## MIDI CC Map
 
@@ -30,7 +31,10 @@ This script acts as a "Control Surface" inside Ableton Live, listening to virtua
 | 87 | Device On/Off (Bypass) | Momentary |
 | 88 | Device/Plugin Navigation | Relative Binary Offset |
 | 89 | Timeline Scrub | Relative Binary Offset |
+| 90 | Clip View Gain (Native MIDI Mapping experiment) | Relative Binary Offset |
 | 91-99 | Marker Jump 1-9 | Momentary |
+
+> **Note on CC 90 (Clip View Gain)**: CC 90 is intentionally left available for Ableton's native MIDI mapping to Clip View > Gain. Multi-clip behavior must be verified in Live.
 
 ## Requirements
 

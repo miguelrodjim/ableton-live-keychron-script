@@ -19,7 +19,6 @@ class KeychronControlComponent(Component):
     - CTRL + Knob: Device / Plugin Navigation (Selects & highlights devices via CC 88)
     - CMD + Knob: Selected Track Volume (~0.5 dB steps)
     - CMD + Shift + Knob: Selected Track Pan (5 points steps)
-    - Option + Knob: Clip Gain (CC 90)
     - Ctrl + Shift + Knob: Cue Volume (CC 104)
     - Click: Direct Native Toggle Plugin Window (is_editor_open via CC 81)
     - Shift + Click: Direct Native Device On/Off / Bypass A-B (Device On via CC 87)
@@ -34,7 +33,6 @@ class KeychronControlComponent(Component):
         self._volume_encoder = None
         self._pan_encoder = None
         self._cue_volume_encoder = None
-        self._clip_gain_encoder = None
         self._track_nav_encoder = None
         self._device_nav_encoder = None
         self._timeline_scrub_encoder = None
@@ -66,13 +64,6 @@ class KeychronControlComponent(Component):
         self._cue_volume_encoder = encoder
         if self._cue_volume_encoder:
             self._cue_volume_encoder.add_value_listener(self._on_cue_volume_value)
-
-    def set_clip_gain_encoder(self, encoder):
-        if self._clip_gain_encoder:
-            self._clip_gain_encoder.remove_value_listener(self._on_clip_gain_value)
-        self._clip_gain_encoder = encoder
-        if self._clip_gain_encoder:
-            self._clip_gain_encoder.add_value_listener(self._on_clip_gain_value)
 
     def set_track_nav_encoder(self, encoder):
         if self._track_nav_encoder:
@@ -227,30 +218,6 @@ class KeychronControlComponent(Component):
             cue_param.value = new_val
         except Exception as e:
             logger.error("Error setting cue volume: %s", e)
-
-    def _on_clip_gain_value(self, value):
-        try:
-            clip = self.song.view.detail_clip
-            if not clip:
-                logger.info("No detail clip selected for clip gain")
-                return
-
-            if not getattr(clip, 'is_audio_clip', False):
-                return
-
-            delta_val = value - 64
-            if delta_val == 0:
-                return
-
-            multiplier = 0.0125
-            delta = delta_val * multiplier
-            curr_gain = getattr(clip, 'gain', 1.0)
-            new_gain = max(0.0, min(1.0, curr_gain + delta))
-            clip.gain = new_gain
-
-            logger.info("Clip gain set to %.4f", clip.gain)
-        except Exception as e:
-            logger.error("Error setting clip gain: %s", e)
 
     def _on_track_nav_value(self, value):
         step = 1 if value > 64 else -1
