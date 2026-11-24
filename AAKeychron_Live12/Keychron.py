@@ -16,6 +16,11 @@ CC_DEVICE_NAV = 88
 CC_PLUGIN_TOGGLE = 81
 CC_DEVICE_ON_OFF = 87
 CC_TIMELINE_SCRUB = 89
+CC_CLIP_GAIN = 90
+CC_METRONOME = 101
+CC_MASTER_MONO = 102
+CC_MONITORING_MODE = 103
+CC_CUE_VOLUME = 104
 
 # NumPad 1-9 Locators (CC 91 to 99)
 LOCATOR_CCS = [91, 92, 93, 94, 95, 96, 97, 98, 99]
@@ -70,6 +75,22 @@ class Keychron(ControlSurface):
                 name='Keychron_Timeline_Scrub_Encoder'
             )
 
+            self._encoder_cue_volume = EncoderElement(
+                MIDI_CC_TYPE,
+                MIDI_CHANNEL,
+                CC_CUE_VOLUME,
+                Live.MidiMap.MapMode.relative_binary_offset,
+                name='Keychron_Cue_Volume_Encoder'
+            )
+
+            self._encoder_clip_gain = EncoderElement(
+                MIDI_CC_TYPE,
+                MIDI_CHANNEL,
+                CC_CLIP_GAIN,
+                Live.MidiMap.MapMode.relative_binary_offset,
+                name='Keychron_Clip_Gain_Encoder'
+            )
+
             # Setup Button for Plugin Window Control
             self._button_plugin_toggle = ButtonElement(
                 True,
@@ -88,6 +109,33 @@ class Keychron(ControlSurface):
                 name='Keychron_Device_On_Off_Button'
             )
 
+            # Setup Button for Metronome Toggle (F14)
+            self._button_metronome = ButtonElement(
+                True,
+                MIDI_CC_TYPE,
+                MIDI_CHANNEL,
+                CC_METRONOME,
+                name='Keychron_Metronome_Button'
+            )
+
+            # Setup Button for Master Mono Control (F15)
+            self._button_master_mono = ButtonElement(
+                True,
+                MIDI_CC_TYPE,
+                MIDI_CHANNEL,
+                CC_MASTER_MONO,
+                name='Keychron_Master_Mono_Button'
+            )
+
+            # Setup Button for Monitoring Mode (Ctrl + Cmd + F18 Click)
+            self._button_monitoring_mode = ButtonElement(
+                True,
+                MIDI_CC_TYPE,
+                MIDI_CHANNEL,
+                CC_MONITORING_MODE,
+                name='Keychron_Monitoring_Mode_Button'
+            )
+
             # Setup Buttons for NumPad 1-9 Locators
             self._locator_buttons = [
                 ButtonElement(
@@ -104,11 +152,16 @@ class Keychron(ControlSurface):
             self._control.name = 'Keychron_Control'
             self._control.set_volume_encoder(self._encoder_volume)
             self._control.set_pan_encoder(self._encoder_pan)
+            self._control.set_cue_volume_encoder(self._encoder_cue_volume)
+            self._control.set_clip_gain_encoder(self._encoder_clip_gain)
             self._control.set_track_nav_encoder(self._encoder_track_nav)
             self._control.set_device_nav_encoder(self._encoder_device_nav)
             self._control.set_timeline_scrub_encoder(self._encoder_timeline_scrub)
             self._control.set_plugin_toggle_button(self._button_plugin_toggle)
             self._control.set_device_on_off_button(self._button_device_on_off)
+            self._control.set_metronome_button(self._button_metronome)
+            self._control.set_master_mono_button(self._button_master_mono)
+            self._control.set_monitoring_mode_button(self._button_monitoring_mode)
             self._control.set_locator_buttons(self._locator_buttons)
             self._control.set_enabled(True)
 

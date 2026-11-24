@@ -19,9 +19,10 @@ class KeychronControlComponent(Component):
     - CTRL + Knob: Device / Plugin Navigation (Selects & highlights devices via CC 88)
     - CMD + Knob: Selected Track Volume (~0.5 dB steps)
     - CMD + Shift + Knob: Selected Track Pan (5 points steps)
+    - Option + Knob: Clip Gain (CC 90)
     - Ctrl + Shift + Knob: Cue Volume (CC 104)
     - Click: Direct Native Toggle Plugin Window (is_editor_open via CC 81)
-    - Shift + Click: Direct Native Device On/Off / Bypass A-B (Device On via CC 87)
+    - Shift + Click: Direct Native Device On/Off / Bypass A-B (Device On parameter via CC 87)
     - Ctrl + Cmd + Click (CC 103): Cycle Track Monitoring Mode (IN -> AUTO -> OFF)
     - NumPad 1-9: Cubase-style Cue Point / Marker Jump (CC 91-99)
     - F14 Button (CC 101): Toggle Metronome
@@ -33,6 +34,7 @@ class KeychronControlComponent(Component):
         self._volume_encoder = None
         self._pan_encoder = None
         self._cue_volume_encoder = None
+        self._clip_gain_encoder = None
         self._track_nav_encoder = None
         self._device_nav_encoder = None
         self._timeline_scrub_encoder = None
@@ -64,6 +66,13 @@ class KeychronControlComponent(Component):
         self._cue_volume_encoder = encoder
         if self._cue_volume_encoder:
             self._cue_volume_encoder.add_value_listener(self._on_cue_volume_value)
+
+    def set_clip_gain_encoder(self, encoder):
+        if self._clip_gain_encoder:
+            self._clip_gain_encoder.remove_value_listener(self._on_clip_gain_value)
+        self._clip_gain_encoder = encoder
+        if self._clip_gain_encoder:
+            self._clip_gain_encoder.add_value_listener(self._on_clip_gain_value)
 
     def set_track_nav_encoder(self, encoder):
         if self._track_nav_encoder:
@@ -219,6 +228,30 @@ class KeychronControlComponent(Component):
         except Exception as e:
             logger.error("Error setting cue volume: %s", e)
 
+    def _on_clip_gain_value(self, value):
+        try:
+            clip = self.song.view.detail_clip
+            if not clip:
+                logger.info("No detail clip selected for clip gain")
+                return
+
+            if not getattr(clip, 'is_audio_clip', False):
+                return
+
+            delta_val = value - 64
+            if delta_val == 0:
+                return
+
+            multiplier = 0.0125
+            delta = delta_val * multiplier
+            curr_gain = getattr(clip, 'gain', 1.0)
+            new_gain = max(0.0, min(1.0, curr_gain + delta))
+            clip.gain = new_gain
+
+            logger.info("Clip gain set to %.4f", clip.gain)
+        except Exception as e:
+            logger.error("Error setting clip gain: %s", e)
+
     def _on_track_nav_value(self, value):
         step = 1 if value > 64 else -1
         try:
@@ -311,17 +344,6 @@ class KeychronControlComponent(Component):
             except Exception as e:
                 logger.error("Error setting is_editor_open: %s", e)
 
-    def _get_device_on_parameter(self, device):
-        if not device:
-            return None
-        parameters = list(getattr(device, 'parameters', []))
-        for param in parameters:
-            p_name = getattr(param, 'name', '') or ''
-            p_orig = getattr(param, 'original_name', '') or ''
-            if p_name.strip().lower() == 'device on' or p_orig.strip().lower() == 'device on':
-                return param
-        return None
-
     def _on_device_on_off_value(self, value):
         if value == 0:
             return
@@ -333,15 +355,26 @@ class KeychronControlComponent(Component):
             device = track.devices[0]
 
         if not device:
-            logger.warning("No device available on selected track to toggle Device On")
             return
 
-        on_param = self._get_device_on_parameter(device)
-        if not on_param:
-            logger.warning("Device '%s' has no exposed 'Device On' parameter", getattr(device, 'name', 'Device'))
+        parameters = list(getattr(device, 'parameters', []))
+        if not parameters:
+            logger.warning("No parameters found on device '%s' for bypass", getattr(device, 'name', 'Device'))
             return
 
         try:
+            on_param = None
+            for p in parameters:
+                orig_name = (getattr(p, 'original_name', '') or '').strip()
+                p_name = (getattr(p, 'name', '') or '').strip()
+                if orig_name.lower() == 'device on' or p_name.lower() == 'device on':
+                    on_param = p
+                    break
+
+            if not on_param:
+                logger.warning("No 'Device On' parameter found on device '%s'", getattr(device, 'name', 'Device'))
+                return
+
             curr_val = on_param.value
             new_val = 0.0 if curr_val > 0.0 else 1.0
             on_param.value = new_val
