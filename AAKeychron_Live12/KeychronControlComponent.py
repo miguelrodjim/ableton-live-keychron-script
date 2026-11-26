@@ -1,5 +1,6 @@
 from __future__ import absolute_import, print_function, unicode_literals
 
+from collections import deque
 import logging
 import math
 import Live
@@ -394,40 +395,30 @@ class KeychronControlComponent(Component):
 
     def _get_master_mono_parameter(self):
         try:
-            master = self.song.master_track
-            devices = list(getattr(master, 'devices', []))
-            if not devices:
-                logger.warning("No devices found on Master track")
-                return None
+            devices = deque(self.song.master_track.devices)
+            fallback = None
+            while devices:
+                device = devices.popleft()
+                if device.can_have_chains:
+                    for chain in device.chains:
+                        devices.extend(chain.devices)
 
-            utility_devices = []
-            for dev in devices:
-                c_name = getattr(dev, 'class_name', '')
-                d_name = getattr(dev, 'name', '')
-                if c_name.lower() == 'utility' or 'utility' in d_name.lower() or d_name.lower() in ['master mono', 'master_mono']:
-                    utility_devices.append(dev)
+                name = device.name.strip().lower()
+                preferred = name in ('master mono', 'master_mono')
+                if not preferred and 'utility' not in name and device.class_name.lower() != 'utility':
+                    continue
 
-            target_device = None
-            if utility_devices:
-                for dev in utility_devices:
-                    if getattr(dev, 'name', '').strip().lower() in ['master mono', 'master_mono']:
-                        target_device = dev
+                for parameter in device.parameters:
+                    if 'mono' in (parameter.name.lower(), parameter.original_name.lower()):
+                        if preferred:
+                            return parameter
+                        if fallback is None:
+                            fallback = parameter
                         break
-                if not target_device:
-                    target_device = utility_devices[0]
-            else:
-                logger.warning("No Utility device found on Master track")
-                return None
 
-            parameters = list(getattr(target_device, 'parameters', []))
-            for param in parameters:
-                p_name = getattr(param, 'name', '')
-                p_orig = getattr(param, 'original_name', '')
-                if p_name.lower() == 'mono' or p_orig.lower() == 'mono':
-                    return param
-
-            logger.warning("Utility device found on Master track ('%s'), but no 'Mono' parameter was found", getattr(target_device, 'name', 'Utility'))
-            return None
+            if fallback is None:
+                logger.warning("No Utility with a Mono parameter found on Master track")
+            return fallback
         except Exception as e:
             logger.error("Error finding Master Mono parameter: %s", e)
             return None
