@@ -3,6 +3,9 @@ from __future__ import absolute_import, print_function, unicode_literals
 from collections import deque
 import logging
 import math
+import os
+from pathlib import Path
+import time
 import Live
 from ableton.v2.control_surface import Component
 
@@ -12,6 +15,8 @@ logger = logging.getLogger(__name__)
 MONITORING_IN = 0
 MONITORING_AUTO = 1
 MONITORING_OFF = 2
+
+CLIP_GAIN_REQUEST_DIRECTORY = Path.home() / 'Library' / 'Caches' / 'midid'
 
 class KeychronControlComponent(Component):
     """
@@ -25,7 +30,7 @@ class KeychronControlComponent(Component):
     - Click: Direct Native Toggle Plugin Window (is_editor_open via CC 81)
     - Shift + Click: Direct Native Device On/Off / Bypass A-B (Device On parameter via CC 87)
     - Ctrl + Cmd + Click (CC 103): Cycle Track Monitoring Mode (IN -> AUTO -> OFF)
-    - NumPad 1-9: Cubase-style Cue Point / Marker Jump (CC 91-99)
+    - Ctrl + NumPad 1-9: Jump to Locators in timeline order (CC 91-99)
     - F14 Button (CC 101): Toggle Metronome
     - F15 Button (CC 102): Toggle Master Mono (Utility device on Master track)
     """
@@ -158,7 +163,7 @@ class KeychronControlComponent(Component):
 
     def _jump_to_locator(self, index):
         try:
-            cue_points = list(self.song.cue_points)
+            cue_points = sorted(self.song.cue_points, key=lambda cue: cue.time)
             if index < len(cue_points):
                 target_cue = cue_points[index]
                 target_cue.jump()
@@ -230,17 +235,22 @@ class KeychronControlComponent(Component):
             logger.error("Error setting cue volume: %s", e)
 
     def _on_clip_gain_value(self, value):
+        delta_val = value - 64
+        if delta_val == 0:
+            return
+
         try:
             clip = self.song.view.detail_clip
             if not clip:
-                logger.info("No detail clip selected for clip gain")
+                # Live exposes no detail_clip for a multi-clip selection.
+                # Ask Hammerspoon to use Live's native Clip Gain control.
+                CLIP_GAIN_REQUEST_DIRECTORY.mkdir(parents=True, exist_ok=True)
+                direction = 'up' if delta_val > 0 else 'down'
+                request = 'clip-gain-{}-{}-{}.request'.format(os.getpid(), time.time_ns(), direction)
+                (CLIP_GAIN_REQUEST_DIRECTORY / request).touch(exist_ok=False)
                 return
 
             if not getattr(clip, 'is_audio_clip', False):
-                return
-
-            delta_val = value - 64
-            if delta_val == 0:
                 return
 
             multiplier = 0.0125

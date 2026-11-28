@@ -17,14 +17,16 @@ This script acts as a "Control Surface" inside Ableton Live, listening to virtua
 | 87 | Toggle device on/off | Momentary |
 | 88 | Device navigation | Relative Binary Offset |
 | 89 | Timeline navigation | Relative Binary Offset |
-| 90 | Gain of the selected audio clip in Detail View | Relative Binary Offset |
-| 91–99 | Jump to locator 1–9 | Momentary |
+| 90 | Gain of selected audio clips | Relative Binary Offset |
+| 91–99 | Jump to locator 1–9 in Arrangement order | Momentary |
 | 101 | Toggle metronome | Momentary |
 | 102 | Toggle Mono on a Utility on the Main track, including inside an Audio Effect Rack | Momentary |
 | 103 | Cycle track monitoring (In / Auto / Off) | Momentary |
 | 104 | Cue volume | Relative Binary Offset |
 
-CC 90 is handled by this Remote Script. The Ctrl modifier for locator shortcuts is handled by the Keychron bridge.
+Option + wheel adjusts clip gain. Multiple audio clips use the Gain control in Live’s Clip View and require the [Hammerspoon configuration](https://github.com/miguelrodjim/les-macos-hammerspoon). Keep that control visible for a multiple selection.
+
+Ctrl + NumPad 1–9 jumps in Arrangement order. Ctrl + NumPad 0 adds a locator through Hammerspoon.
 
 F15 prioritizes a device named `Master Mono` or `master_mono` with a Mono parameter. Without a named target, it prefers a Utility directly on Main before searching inside rack chains, including nested racks.
 
