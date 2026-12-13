@@ -5,6 +5,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import sys
 import time
 import Live
 from ableton.v2.control_surface import Component
@@ -16,7 +17,7 @@ MONITORING_IN = 0
 MONITORING_AUTO = 1
 MONITORING_OFF = 2
 
-CLIP_GAIN_REQUEST_DIRECTORY = Path.home() / 'Library' / 'Caches' / 'midid'
+MIDID_CACHE_DIRECTORY = Path.home() / 'Library' / 'Caches' / 'midid'
 
 class KeychronControlComponent(Component):
     """
@@ -48,6 +49,12 @@ class KeychronControlComponent(Component):
         self._device_on_off_button = None
         self._metronome_button = None
         self._master_mono_button = None
+        self._mono_status_path = (
+            MIDID_CACHE_DIRECTORY / 'mono-{}.status'.format(os.getpid())
+            if sys.platform == 'darwin' else None
+        )
+        self._published_mono_status = None
+        self._next_mono_status_check = 0
         self._monitoring_mode_button = None
         self._locator_buttons = []
         self._locator_listeners = []
@@ -137,6 +144,11 @@ class KeychronControlComponent(Component):
             self._monitoring_mode_button.add_value_listener(self._on_monitoring_mode_value)
 
     def disconnect(self):
+        if self._mono_status_path is not None:
+            try:
+                self._mono_status_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not clear the Main Mono indicator")
         self.set_locator_buttons([])
         super(KeychronControlComponent, self).disconnect()
 
@@ -244,10 +256,10 @@ class KeychronControlComponent(Component):
             if not clip:
                 # Live exposes no detail_clip for a multi-clip selection.
                 # Ask Hammerspoon to use Live's native Clip Gain control.
-                CLIP_GAIN_REQUEST_DIRECTORY.mkdir(parents=True, exist_ok=True)
+                MIDID_CACHE_DIRECTORY.mkdir(parents=True, exist_ok=True)
                 direction = 'up' if delta_val > 0 else 'down'
                 request = 'clip-gain-{}-{}-{}.request'.format(os.getpid(), time.time_ns(), direction)
-                (CLIP_GAIN_REQUEST_DIRECTORY / request).touch(exist_ok=False)
+                (MIDID_CACHE_DIRECTORY / request).touch(exist_ok=False)
                 return
 
             if not getattr(clip, 'is_audio_clip', False):
@@ -403,7 +415,7 @@ class KeychronControlComponent(Component):
         except Exception as e:
             logger.error("Error toggling metronome: %s", e)
 
-    def _get_master_mono_parameter(self):
+    def _get_master_mono_parameter(self, log_missing=True):
         try:
             devices = deque(self.song.master_track.devices)
             fallback = None
@@ -426,12 +438,48 @@ class KeychronControlComponent(Component):
                             fallback = parameter
                         break
 
-            if fallback is None:
+            if fallback is None and log_missing:
                 logger.warning("No Utility with a Mono parameter found on Master track")
             return fallback
         except Exception as e:
-            logger.error("Error finding Master Mono parameter: %s", e)
+            if log_missing:
+                logger.error("Error finding Master Mono parameter: %s", e)
             return None
+
+    def publish_master_mono_status(self):
+        path = self._mono_status_path
+        now = time.monotonic()
+        if path is None or now < self._next_mono_status_check:
+            return
+        self._next_mono_status_check = now + 0.25
+
+        active = False
+        try:
+            parameter = self._get_master_mono_parameter(log_missing=False)
+            if parameter and parameter.value > 0:
+                device = parameter.canonical_parent
+                active = device.is_active
+                chain = device.canonical_parent
+                while active and isinstance(chain, Live.Chain.Chain):
+                    active = not (chain.mute or chain.muted_via_solo)
+                    chain = chain.canonical_parent.canonical_parent
+        except (RuntimeError, ValueError):
+            active = False
+
+        if active == self._published_mono_status:
+            return
+        try:
+            if active:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix('.tmp')
+                temporary.write_text('MONO', encoding='utf-8')
+                temporary.replace(path)
+            else:
+                path.unlink(missing_ok=True)
+            self._published_mono_status = active
+        except OSError:
+            logger.warning("Could not update the Main Mono indicator")
+            self._next_mono_status_check = now + 2
 
     def _on_master_mono_value(self, value):
         if value == 0:

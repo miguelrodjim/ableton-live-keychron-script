@@ -166,3 +166,8 @@ class Keychron(ControlSurface):
             self._control.set_enabled(True)
 
         self.show_message("Keychron K17 Max Control Surface Initialized")
+
+    def update_display_hook(self):
+        super(Keychron, self).update_display_hook()
+        if hasattr(self, '_control'):
+            self._control.publish_master_mono_status()
