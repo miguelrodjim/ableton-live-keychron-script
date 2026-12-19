@@ -17,7 +17,55 @@ MONITORING_IN = 0
 MONITORING_AUTO = 1
 MONITORING_OFF = 2
 
+BINARY_OFFSET_CENTER = 64
+
 MIDID_CACHE_DIRECTORY = Path.home() / 'Library' / 'Caches' / 'midid'
+
+
+def decode_relative_binary_offset(value):
+    """Decode a MIDI CC relative binary-offset value centered at 64.
+
+    Returns a signed integer delta: 0 for neutral (64), positive for CW, negative for CCW.
+    """
+    return int(value) - BINARY_OFFSET_CENTER
+
+
+def decode_navigation_step(value):
+    """Decode a relative MIDI CC value into a single-step navigation direction.
+
+    Returns 1 for forward (>64), -1 for backward (<64), or 0 for neutral (64).
+    """
+    delta = decode_relative_binary_offset(value)
+    if delta > 0:
+        return 1
+    if delta < 0:
+        return -1
+    return 0
+
+
+def get_bar_length_beats(signature_numerator, signature_denominator):
+    """Return the length of one bar in Live beats (quarter notes)."""
+    num = float(signature_numerator)
+    den = float(signature_denominator)
+    if num <= 0 or den <= 0:
+        raise ValueError("Invalid time signature: %s/%s" % (signature_numerator, signature_denominator))
+    return num * (4.0 / den)
+
+
+def compute_scrub_target_time(current_time, step, signature_numerator, signature_denominator, eps=1e-4):
+    """Compute the next/previous bar boundary in Live beats.
+
+    Forward (step > 0) jumps to the start of the next bar.
+    Backward (step < 0) jumps strictly to the start of the previous bar.
+    Neutral (step == 0) returns current_time unchanged.
+    """
+    current = float(current_time)
+    if step == 0:
+        return current
+    bar_length = get_bar_length_beats(signature_numerator, signature_denominator)
+    current_bar = math.floor(current / bar_length + eps)
+    target_bar = current_bar + 1.0 if step > 0 else current_bar - 1.0
+    return max(0.0, target_bar * bar_length)
 
 class KeychronControlComponent(Component):
     """
@@ -192,6 +240,10 @@ class KeychronControlComponent(Component):
             return None
 
     def _on_volume_value(self, value):
+        delta_val = decode_relative_binary_offset(value)
+        if delta_val == 0:
+            return
+
         track = self._get_selected_track()
         if not track or not hasattr(track, 'mixer_device') or not track.mixer_device:
             return
@@ -200,7 +252,6 @@ class KeychronControlComponent(Component):
         if not vol_param:
             return
 
-        delta_val = value - 64
         # 0.0125 gives ~0.5 dB increments
         delta = delta_val * 0.0125
 
@@ -211,6 +262,10 @@ class KeychronControlComponent(Component):
             pass
 
     def _on_pan_value(self, value):
+        delta_val = decode_relative_binary_offset(value)
+        if delta_val == 0:
+            return
+
         track = self._get_selected_track()
         if not track or not hasattr(track, 'mixer_device') or not track.mixer_device:
             return
@@ -219,7 +274,6 @@ class KeychronControlComponent(Component):
         if not pan_param:
             return
 
-        delta_val = value - 64
         # 0.10 gives exact 5 points increments (-50 to +50)
         delta = delta_val * 0.10
 
@@ -230,6 +284,10 @@ class KeychronControlComponent(Component):
             pass
 
     def _on_cue_volume_value(self, value):
+        delta_val = decode_relative_binary_offset(value)
+        if delta_val == 0:
+            return
+
         try:
             master_track = getattr(self.song, 'master_track', None)
             if not master_track or not hasattr(master_track, 'mixer_device') or not master_track.mixer_device:
@@ -239,7 +297,6 @@ class KeychronControlComponent(Component):
             if not cue_param:
                 return
 
-            delta_val = value - 64
             delta = delta_val * 0.01
             new_val = max(0.0, min(1.0, cue_param.value + delta))
             cue_param.value = new_val
@@ -247,7 +304,7 @@ class KeychronControlComponent(Component):
             logger.error("Error setting cue volume: %s", e)
 
     def _on_clip_gain_value(self, value):
-        delta_val = value - 64
+        delta_val = decode_relative_binary_offset(value)
         if delta_val == 0:
             return
 
@@ -276,9 +333,16 @@ class KeychronControlComponent(Component):
             logger.error("Error setting clip gain: %s", e)
 
     def _on_track_nav_value(self, value):
-        step = 1 if value > 64 else -1
+        step = decode_navigation_step(value)
+        if step == 0:
+            return
+
         try:
-            all_tracks = list(self.song.tracks) + list(self.song.return_tracks) + [self.song.master_track]
+            visible = getattr(self.song, 'visible_tracks', None)
+            tracks = list(visible) if visible is not None else list(self.song.tracks)
+            all_tracks = tracks + list(self.song.return_tracks) + [self.song.master_track]
+            if not all_tracks:
+                return
             current_track = self.song.view.selected_track
 
             if current_track in all_tracks:
@@ -292,6 +356,10 @@ class KeychronControlComponent(Component):
             logger.error("Track nav error: %s", e)
 
     def _on_device_nav_value(self, value):
+        step = decode_navigation_step(value)
+        if step == 0:
+            return
+
         track = self._get_selected_track()
         if not track:
             return
@@ -304,15 +372,13 @@ class KeychronControlComponent(Component):
             # 1. Open Device View in Ableton
             self.application.view.show_view('Detail/DeviceChain')
 
-            # 2. Get currently selected device
+            # 2. Get currently selected device (select first device if none is selected)
             selected_device = getattr(track.view, 'selected_device', None)
             if selected_device in devices:
                 current_idx = devices.index(selected_device)
+                new_idx = max(0, min(len(devices) - 1, current_idx + step))
             else:
-                current_idx = 0
-
-            step = 1 if value > 64 else -1
-            new_idx = max(0, min(len(devices) - 1, current_idx + step))
+                new_idx = 0
             target_device = devices[new_idx]
 
             # 3. Select device cleanly
@@ -326,23 +392,24 @@ class KeychronControlComponent(Component):
 
     def _on_timeline_scrub_value(self, value):
         """
-        Scrub timeline by bar increments.
+        Scrub timeline by bar increments respecting time signature numerator and denominator.
         Forward (value > 64) jumps to the start of the next bar.
-        Backward (value <= 64) jumps strictly to the start of the previous bar.
+        Backward (value < 64) jumps strictly to the start of the previous bar.
+        Neutral (value == 64) is a no-op.
         Sets both current_song_time (active playhead position) and start_time (start marker)
         so that stopping and starting playback resumes from the selected point.
         """
+        step = decode_navigation_step(value)
+        if step == 0:
+            return
+
         try:
-            bar_length = float(self.song.signature_numerator)
-            current_time = float(self.song.current_song_time)
-            eps = 1e-4
-
-            if value > 64:
-                target_bar = math.floor(current_time / bar_length + eps) + 1.0
-            else:
-                target_bar = math.floor(current_time / bar_length + eps) - 1.0
-
-            new_time = max(0.0, target_bar * bar_length)
+            new_time = compute_scrub_target_time(
+                self.song.current_song_time,
+                step,
+                self.song.signature_numerator,
+                self.song.signature_denominator,
+            )
             self.song.current_song_time = new_time
             self.song.start_time = new_time
             logger.info("Scrubbed to: %s", new_time)
