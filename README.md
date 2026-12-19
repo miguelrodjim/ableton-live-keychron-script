@@ -32,9 +32,17 @@ F15 prioritizes a device named `Master Mono` or `master_mono` with a Mono parame
 
 ## Requirements
 
-- Ableton Live 12+
-- Keychron K17 Max keyboard
+- Ableton Live 12 (tested on Live 12, macOS)
+- Keychron K17 Max keyboard (or any MIDI controller matching the CC map below)
 - [keychron-ableton-bridge](https://github.com/miguelrodjim/keychron-ableton-bridge) running in background
+
+### Optional macOS / Hammerspoon Integrations
+
+The core MIDI Remote Script works standalone with Ableton Live. The following features additionally require macOS and the matching [Hammerspoon configuration](https://github.com/miguelrodjim/les-macos-hammerspoon):
+
+- **Multi-clip gain (`CC 90`)**: when multiple audio clips are selected (no `detail_clip`), the script writes a request file under `~/Library/Caches/midid/clip-gain-*.request` for Hammerspoon to adjust Live's Clip View Gain control.
+- **Main Mono status indicator (`CC 102`)**: writes `~/Library/Caches/midid/mono-<pid>.status` on macOS while the effective Main Mono parameter is active, cleaned up on disconnect.
+- **Add Locator (`Ctrl + NumPad 0`)**: handled directly by Hammerspoon via Live menu commands.
 
 ## Installation
 
@@ -63,8 +71,26 @@ F15 prioritizes a device named `Master Mono` or `master_mono` with a Mono parame
 
 ## Compatibility
 
-Can be used with any MIDI controller that sends CCs 80-99 on Channel 16. Not limited to Keychron keyboards — useful as a reference implementation for relative-encoder-based control surfaces.
+Can be used with any MIDI controller that sends the mapped CCs (`80`, `81`, `85–99`, `101–104`) on **MIDI Channel 16** (0-indexed `15`), using Relative Binary Offset (`64 ± step`, `64` = no-op) for encoders and `127`/`0` for momentary buttons. Not limited to Keychron keyboards — useful as a reference implementation for relative-encoder-based control surfaces.
+
+For the shared cross-repo protocol and compatibility matrix, see [`keychron-ableton-bridge/docs/PROTOCOL.md`](https://github.com/miguelrodjim/keychron-ableton-bridge/blob/main/docs/PROTOCOL.md).
+
+## Testing
+
+Run the automated unit test suite (mocks `Live` and `ableton.v2` so no Live installation is required):
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+### Manual Ableton Live 12 Checks
+
+- Verify `64` is a no-op on track nav, device nav, timeline scrub, volume, pan, cue volume, and clip gain.
+- Test timeline scrubbing in `4/4`, `3/4`, `6/8`, and `7/8`, plus clamping at bar 1 (`0.0`).
+- Test track navigation with collapsed group tracks and device navigation when no device is selected.
+- Test clip gain on single audio clip, MIDI clip (no-op), and multi-clip selection with Hammerspoon.
+- Test `Master Mono` / `Utility` toggle inside nested Audio Effect Racks and verify `mono-<pid>.status` cleanup on disconnect.
 
 ## License
 
-MIT License.
+MIT License. See [LICENSE](LICENSE).

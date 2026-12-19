@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import sys
 import tempfile
 import types
@@ -301,10 +302,64 @@ class TestLocatorsClipGainMonoAndMonitoring(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             song.view.detail_clip = None
-            with mock.patch.object(KCC, "MIDID_CACHE_DIRECTORY", Path(tmpdir)):
+            with mock.patch.object(KCC, "MIDID_CACHE_DIRECTORY", Path(tmpdir)), \
+                 mock.patch.object(KCC.sys, "platform", "darwin"):
                 comp._on_clip_gain_value(65)
             requests = list(Path(tmpdir).glob("clip-gain-*-up.request"))
             self.assertEqual(len(requests), 1)
+
+    def test_clip_gain_multi_clip_noop_on_non_darwin(self):
+        comp, song, _ = make_component()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            song.view.detail_clip = None
+            with mock.patch.object(KCC, "MIDID_CACHE_DIRECTORY", Path(tmpdir)), \
+                 mock.patch.object(KCC.sys, "platform", "linux"):
+                comp._on_clip_gain_value(65)
+            self.assertEqual(list(Path(tmpdir).glob("*.request")), [])
+
+    def test_disconnect_detaches_listeners_and_cleans_ipc_files(self):
+        class FakeElement:
+            def __init__(self):
+                self.listeners = []
+
+            def add_value_listener(self, cb):
+                self.listeners.append(cb)
+
+            def remove_value_listener(self, cb):
+                self.listeners.remove(cb)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = Path(tmpdir)
+            status_file = cache_dir / "mono-{}.status".format(os.getpid())
+            status_file.write_text("MONO", encoding="utf-8")
+            stale_req = cache_dir / "clip-gain-{}-123-up.request".format(os.getpid())
+            stale_req.touch()
+            other_req = cache_dir / "clip-gain-999999-123-up.request"
+            other_req.touch()
+
+            comp, _, _ = make_component()
+            comp._mono_status_path = status_file
+            comp._published_mono_status = True
+
+            vol_enc = FakeElement()
+            btn = FakeElement()
+            comp.set_volume_encoder(vol_enc)
+            comp.set_metronome_button(btn)
+            comp.set_locator_buttons([FakeElement()])
+
+            with mock.patch.object(KCC, "MIDID_CACHE_DIRECTORY", cache_dir), \
+                 mock.patch.object(KCC.sys, "platform", "darwin"):
+                comp.disconnect()
+
+            self.assertEqual(vol_enc.listeners, [])
+            self.assertEqual(btn.listeners, [])
+            self.assertIsNone(comp._volume_encoder)
+            self.assertIsNone(comp._metronome_button)
+            self.assertIsNone(comp._published_mono_status)
+            self.assertFalse(status_file.exists())
+            self.assertFalse(stale_req.exists())
+            # Must not touch another PID's request file.
+            self.assertTrue(other_req.exists())
 
     def test_master_mono_priority_and_nested_rack_search(self):
         plain_mono = FakeParam(0.0, name="Mono", original_name="Mono")

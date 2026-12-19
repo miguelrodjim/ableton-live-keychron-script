@@ -103,9 +103,17 @@ class KeychronControlComponent(Component):
         )
         self._published_mono_status = None
         self._next_mono_status_check = 0
+        self._last_error_log_times = {}
         self._monitoring_mode_button = None
         self._locator_buttons = []
         self._locator_listeners = []
+
+    def _log_error_throttled(self, key, message, *args, interval=5.0):
+        now = time.monotonic()
+        last = self._last_error_log_times.get(key, 0.0)
+        if now - last >= interval:
+            self._last_error_log_times[key] = now
+            logger.warning(message, *args)
 
     def set_volume_encoder(self, encoder):
         if self._volume_encoder:
@@ -191,12 +199,44 @@ class KeychronControlComponent(Component):
         if self._monitoring_mode_button:
             self._monitoring_mode_button.add_value_listener(self._on_monitoring_mode_value)
 
+    def _cleanup_stale_requests(self, max_age_seconds=5.0):
+        if sys.platform != 'darwin':
+            return
+        try:
+            if not MIDID_CACHE_DIRECTORY.is_dir():
+                return
+            now = time.time()
+            pid_prefix = 'clip-gain-{}-'.format(os.getpid())
+            for entry in MIDID_CACHE_DIRECTORY.glob(pid_prefix + '*.request'):
+                try:
+                    if max_age_seconds <= 0 or (now - entry.stat().st_mtime) >= max_age_seconds:
+                        entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError as e:
+            self._log_error_throttled('cleanup_requests', "Could not clean up clip-gain requests: %s", e)
+
     def disconnect(self):
         if self._mono_status_path is not None:
             try:
                 self._mono_status_path.unlink(missing_ok=True)
             except OSError:
                 logger.warning("Could not clear the Main Mono indicator")
+        self._published_mono_status = None
+        self._cleanup_stale_requests(max_age_seconds=0.0)
+
+        self.set_volume_encoder(None)
+        self.set_pan_encoder(None)
+        self.set_cue_volume_encoder(None)
+        self.set_clip_gain_encoder(None)
+        self.set_track_nav_encoder(None)
+        self.set_device_nav_encoder(None)
+        self.set_timeline_scrub_encoder(None)
+        self.set_plugin_toggle_button(None)
+        self.set_device_on_off_button(None)
+        self.set_metronome_button(None)
+        self.set_master_mono_button(None)
+        self.set_monitoring_mode_button(None)
         self.set_locator_buttons([])
         super(KeychronControlComponent, self).disconnect()
 
@@ -258,8 +298,8 @@ class KeychronControlComponent(Component):
         try:
             new_val = max(0.0, min(1.0, vol_param.value + delta))
             vol_param.value = new_val
-        except Exception:
-            pass
+        except Exception as e:
+            self._log_error_throttled('volume', "Error setting track volume: %s", e)
 
     def _on_pan_value(self, value):
         delta_val = decode_relative_binary_offset(value)
@@ -280,8 +320,8 @@ class KeychronControlComponent(Component):
         try:
             new_val = max(-1.0, min(1.0, pan_param.value + delta))
             pan_param.value = new_val
-        except Exception:
-            pass
+        except Exception as e:
+            self._log_error_throttled('pan', "Error setting track pan: %s", e)
 
     def _on_cue_volume_value(self, value):
         delta_val = decode_relative_binary_offset(value)
@@ -312,7 +352,14 @@ class KeychronControlComponent(Component):
             clip = self.song.view.detail_clip
             if not clip:
                 # Live exposes no detail_clip for a multi-clip selection.
-                # Ask Hammerspoon to use Live's native Clip Gain control.
+                # Ask Hammerspoon to use Live's native Clip Gain control (macOS only).
+                if sys.platform != 'darwin':
+                    self._log_error_throttled(
+                        'clip_gain_platform',
+                        "Multi-clip gain requires macOS Hammerspoon integration",
+                    )
+                    return
+                self._cleanup_stale_requests(max_age_seconds=5.0)
                 MIDID_CACHE_DIRECTORY.mkdir(parents=True, exist_ok=True)
                 direction = 'up' if delta_val > 0 else 'down'
                 request = 'clip-gain-{}-{}-{}.request'.format(os.getpid(), time.time_ns(), direction)
